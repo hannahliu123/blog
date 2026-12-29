@@ -1,7 +1,8 @@
 // Import the functions you need from the SDKs you need
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.9.1/firebase-app.js";
-import { getFirestore, doc, deleteDoc, updateDoc, addDoc, getDoc, getDocs, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.9.1/firebase-firestore.js";
-import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.9.1/firebase-auth.js";
+import { getFirestore, doc, deleteDoc, setDoc, addDoc, getDoc, getDocs, collection, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.9.1/firebase-firestore.js";
+import { getAuth, onAuthStateChanged, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.9.1/firebase-auth.js";
+import { executablePath } from "puppeteer";
 
 // Your web app's Firebase configuration
 // For Firebase JS SDK v7.20.0 and later, measurementId is optional
@@ -19,6 +20,7 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);       // my connected Firestore database
 const auth = getAuth(app);
+await auth.authStateReady();
 
 // Extract id
 const queryString = window.location.search;     // section of URL after ?
@@ -34,23 +36,20 @@ const cancelBtn = document.getElementById("cancel-btn");
 let commentsCnt = 0;
 let allComments = [];
 
-let deleteId = localStorage.getItem("deleteId") || null;
-if (!deleteId) {
-    deleteId = crypto.randomUUID();     // generate a random id
-    localStorage.setItem("deleteId", deleteId);
-}
-
 async function deleteComment(commentId, user, text) {
     const result = confirm("Are you sure you want to delete this comment?");
-    if (result) {
-        commentsCnt -= 1;
+    if (!result) return;
+    try {
         await deleteDoc(doc(db, "posts", postID, "comments", commentId));
+        commentsCnt -= 1;
         
-        const deleteComment = document.getElementById(commentId);
-        deleteComment.remove();
+        document.getElementById(commentId).remove();
         commentsHeader.textContent = "Comments (" + commentsCnt + ")";
         updateLog(user, text, "delete comment")
         alert("Comment deleted.")
+    } catch (error) {
+        console.error("Failed to delete comment:", error);
+        alert("Unable to delete this comment.");
     }
 }
 
@@ -174,10 +173,15 @@ async function renderComment(comment, parentCommentSibling) {
     }
 
     // Check whether to show delete button (author can always delete)
-    const currUid = auth.currentUser? auth.currentUser.uid : null;
-    const userDeleteId = localStorage.getItem("deleteId");
-    if (currUid !== null || (userDeleteId === comment.deleteId && Date.now() - comment.date.seconds*1000 < 600000)) {
-        // if the delete ids match and it's been less than 10 mins (600000ms)
+    const currUid = auth.currentUser?.uid;
+    const isAdmin =
+        currUid === "uKH0rr37KOS8Ot9zudxZioKiY2G2" ||
+        currUid === "AlvucUZGjVRmKejRMu4vRHtB7q32";
+    const isOwner = currUid != null && currUid === comment.uid;
+    const withinTimeLimit =
+        Date.now() - comment.date.toMillis() < 600000;  // less than 10 mins (600000ms)
+
+    if (isAdmin || (isOwner && withinTimeLimit)) {
         const deleteBtn = currComment.querySelector(".delete-button");
         deleteBtn.classList.add("active");
         deleteBtn.addEventListener("click", () => {
@@ -196,7 +200,6 @@ commentsForm.addEventListener("submit", async (event) => {
     const email = document.getElementById("email").value.trim() || null;
     const text = document.getElementById("text").value.trim();
     const parentId = document.getElementById("parentId").value || "null";
-    const uid = auth.currentUser? auth.currentUser.uid : null;
 
     if (!name || !text) {
         alert("Please fill in all fields marked with *");
@@ -204,18 +207,21 @@ commentsForm.addEventListener("submit", async (event) => {
     }
 
     try {
+        if (!auth.currentUser) {
+            await signInAnonymously(auth);
+        }
+        const uid = auth.currentUser.uid;
+
+        const newDocRef = doc(commentsRef);
         const docData = {
+            id: newDocRef.id,
             name: name,
             text: text,
             parentId: parentId,
-            email: email,
-            deleteId: deleteId,
             uid: uid,
             date: serverTimestamp()
         };
-
-        const newDocRef = await addDoc(commentsRef, docData);
-        await updateDoc(newDocRef, {id: newDocRef.id});
+        await setDoc(newDocRef, docData);
 
         const docSnapshot = await getDoc(newDocRef);
 
